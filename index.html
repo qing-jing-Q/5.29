@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>竹林讲坛照片管理</title>
+    <style>
+      :root{color:#17211c;background:#f4f7f2;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+      *{box-sizing:border-box}body{margin:0;min-width:320px}button,input,select{font:inherit}
+      button{min-height:42px;border:0;border-radius:8px;padding:0 14px;background:#1f6f49;color:#fff;cursor:pointer}
+      button:disabled{opacity:.45;cursor:not-allowed}input,select{width:100%;min-height:42px;border:1px solid #cdd8cb;border-radius:8px;padding:0 12px;background:#fff}
+      h1,h2,h3,p{margin:0}.hidden{display:none!important}.shell{min-height:100vh;display:grid;grid-template-columns:310px minmax(0,1fr)}
+      .side{padding:28px;display:grid;align-content:start;gap:20px;background:#10251a;color:#f7fbf6}.eyebrow{margin-bottom:6px;color:#76a887;font-size:12px;font-weight:700}
+      .side h1{font-size:27px;line-height:1.2}.form,.stack{display:grid;gap:10px}.class-list{display:grid;gap:8px}.class-list button{height:auto;padding:12px;text-align:left;background:rgba(255,255,255,.08)}.class-list button.active{outline:1px solid #89d39c;background:#235f41}
+      .main{padding:28px;display:grid;align-content:start;gap:20px}.top,.parent-top{display:flex;align-items:center;justify-content:space-between;gap:16px}.actions{display:flex;gap:10px;flex-wrap:wrap}
+      .share{display:grid;grid-template-columns:minmax(0,1fr)auto;gap:10px;padding:10px 12px;border:1px solid #cdd8cb;border-radius:8px;background:#fff}.share span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .capture{display:grid;grid-template-columns:minmax(260px,1.2fr) minmax(240px,.8fr);gap:16px}.panel{padding:14px;border:1px solid #dbe3d8;border-radius:8px;background:#fff}
+      video{width:100%;aspect-ratio:4/3;border-radius:8px;background:#0b0f0c;object-fit:cover;transform:scaleX(-1)}
+      .drop{min-height:142px;border:1px dashed #7c9b82;border-radius:8px;display:grid;place-items:center;align-content:center;gap:8px;color:#2d6146;background:#f7faf5;cursor:pointer}.drop input{display:none}
+      .status{color:#526257}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+      figure{margin:0;overflow:hidden;border:1px solid #dbe3d8;border-radius:8px;background:#fff}figure img,.photo-btn img{width:100%;aspect-ratio:4/3;display:block;object-fit:cover}figcaption{min-height:56px;padding:10px;display:grid;gap:4px}figcaption span,figcaption small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .parent{min-height:100vh;padding:20px;display:grid;align-content:start;gap:16px}.parent-actions{display:grid;grid-template-columns:minmax(160px,1fr) auto;gap:10px;max-width:560px}
+      .photo-btn{position:relative;overflow:hidden;min-height:auto;padding:0;aspect-ratio:1;border:2px solid transparent;background:#dfe8dc}.photo-btn img{height:100%;aspect-ratio:1}.photo-btn.selected{border-color:#1f6f49}
+      .dot{position:absolute;top:8px;right:8px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:rgba(16,37,26,.68)}
+      .lightbox{position:fixed;inset:0;z-index:20;padding:16px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;background:rgba(9,15,11,.94)}.lightbox img{width:100%;height:100%;min-height:0;object-fit:contain}.lightbox footer{display:flex;justify-content:space-between;gap:12px;color:#fff}
+      @media(max-width:860px){.shell{grid-template-columns:1fr}.capture,.top,.parent-top,.parent-actions{grid-template-columns:1fr;flex-direction:column;align-items:stretch}.main{padding:18px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script>
+      const app=document.querySelector("#app");
+      const metaKey="bamboo.classes.v2";
+      let classes=JSON.parse(localStorage.getItem(metaKey)||"[]");
+      let currentClassId=classes[0]?.id||"";
+      let stream=null,selected=[],touchX=0,parentTimer=null,activeParentClassId="",parentLastSignature="",parentSelecting=false;
+      let memoryPhotos={};
+
+      function uid(){return Math.random().toString(36).slice(2)+Date.now().toString(36)}
+      function esc(v){return String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;")}
+      function safeName(v){return String(v||"班级照片").replace(/[\\/:*?"<>|]/g,"").replace(/\s+/g,"").slice(0,60)||"班级照片"}
+      function saveClasses(){localStorage.setItem(metaKey,JSON.stringify(classes))}
+      function safeJson(v){return JSON.stringify(v).replace(/</g,"\\u003c")}
+      function liveParentUrl(classId){const u=new URL(location.href);u.hash="parent/"+encodeURIComponent(classId);return u.href}
+      const crcTable=Array.from({length:256},(_,n)=>{let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0});
+      function crc32(bytes){let c=0xffffffff;for(const b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return(c^0xffffffff)>>>0}
+      function dataUrlBytes(url){const base64=url.split(",")[1]||"",raw=atob(base64),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return bytes}
+      function u16(v){return [v&255,(v>>>8)&255]}function u32(v){return [v&255,(v>>>8)&255,(v>>>16)&255,(v>>>24)&255]}
+      function zipBlob(items){const enc=new TextEncoder(),parts=[],central=[];let offset=0;items.forEach((item,index)=>{const name=enc.encode((index+1)+"-"+safeName(item.title||"photo")+".jpg"),bytes=dataUrlBytes(item.originalUrl||item.url),crc=crc32(bytes),local=new Uint8Array([...u32(0x04034b50),...u16(20),...u16(0),...u16(0),...u16(0),...u16(0),...u32(crc),...u32(bytes.length),...u32(bytes.length),...u16(name.length),...u16(0),...name]);parts.push(local,bytes);central.push(new Uint8Array([...u32(0x02014b50),...u16(20),...u16(20),...u16(0),...u16(0),...u16(0),...u16(0),...u32(crc),...u32(bytes.length),...u32(bytes.length),...u16(name.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(offset),...name]));offset+=local.length+bytes.length});const centralSize=central.reduce((sum,p)=>sum+p.length,0),end=new Uint8Array([...u32(0x06054b50),...u16(0),...u16(0),...u16(items.length),...u16(items.length),...u32(centralSize),...u32(offset),...u16(0)]);return new Blob([...parts,...central,end],{type:"application/zip"})}
+      function downloadSelectedPhotos(photos,ids,className){const chosen=photos.filter(p=>ids.includes(p.id));if(!chosen.length)return;if(chosen.length===1){const a=document.createElement("a");a.href=chosen[0].originalUrl||chosen[0].url;a.download=chosen[0].title||"photo.jpg";a.click();return}const url=URL.createObjectURL(zipBlob(chosen)),a=document.createElement("a");a.href=url;a.download=safeName(className||"班级照片")+".zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+
+      function openDb(){
+        return new Promise((resolve,reject)=>{
+          if(!window.indexedDB){reject(new Error("IndexedDB不可用"));return}
+          const req=indexedDB.open("bamboo-photo-db-v2",1);
+          req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains("photos")){const s=db.createObjectStore("photos",{keyPath:"id"});s.createIndex("classId","classId")}};
+          req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+        });
+      }
+      async function putPhoto(photo){
+        try{const db=await openDb();await new Promise((resolve,reject)=>{const tx=db.transaction("photos","readwrite");tx.objectStore("photos").put(photo);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)})}
+        catch{memoryPhotos[photo.classId] ||= []; memoryPhotos[photo.classId].unshift(photo)}
+      }
+      async function getPhotos(classId){
+        if(!classId)return[];
+        try{const db=await openDb();return await new Promise((resolve,reject)=>{const tx=db.transaction("photos","readonly");const req=tx.objectStore("photos").index("classId").getAll(classId);req.onsuccess=()=>resolve(req.result.sort((a,b)=>b.createdAt-a.createdAt));req.onerror=()=>reject(req.error)})}
+        catch{return memoryPhotos[classId]||[]}
+      }
+      async function clearPhotos(){
+        memoryPhotos={};
+        try{const db=await openDb();await new Promise((resolve,reject)=>{const tx=db.transaction("photos","readwrite");tx.objectStore("photos").clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)})}catch{}
+      }
+      async function deletePhoto(id){
+        Object.keys(memoryPhotos).forEach(classId=>{memoryPhotos[classId]=(memoryPhotos[classId]||[]).filter(p=>p.id!==id)});
+        try{const db=await openDb();await new Promise((resolve,reject)=>{const tx=db.transaction("photos","readwrite");tx.objectStore("photos").delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)})}catch{}
+      }
+
+      async function fileToDataUrl(file){
+        const bitmap=await createImageBitmap(file),ratio=4/3;
+        let sx=0,sy=0,sw=bitmap.width,sh=bitmap.height;
+        if(bitmap.width/bitmap.height>ratio){sw=Math.round(bitmap.height*ratio);sx=Math.round((bitmap.width-sw)/2)}else{sh=Math.round(bitmap.width/ratio);sy=Math.round((bitmap.height-sh)/2)}
+        const scale=Math.min(1,1200/sw),canvas=document.createElement("canvas");
+        canvas.width=Math.round(sw*scale);canvas.height=Math.round(sh*scale);
+        canvas.getContext("2d").drawImage(bitmap,sx,sy,sw,sh,0,0,canvas.width,canvas.height);
+        return canvas.toDataURL("image/jpeg",.76);
+      }
+
+      function parentHtml(cls,photos){
+        const data=safeJson({classInfo:cls,photos});
+        const scriptOpen="<"+"script",scriptClose="<"+"/script>";
+        return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${esc(cls.name)}照片</title><style>*{box-sizing:border-box}body{margin:0;background:#f4f7f2;color:#17211c;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}button,select{font:inherit}button{border:0;border-radius:8px;min-height:42px;padding:0 14px;background:#1f6f49;color:#fff}.parent{min-height:100vh;padding:20px;display:grid;align-content:start;gap:16px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px}.eyebrow{margin:0 0 6px;color:#5f8d70;font-size:12px;font-weight:700}h1,p{margin:0}.actions{display:grid;grid-template-columns:minmax(160px,1fr) auto auto;gap:10px;max-width:720px}select{width:100%;min-height:42px;border:1px solid #cdd8cb;border-radius:8px;padding:0 12px;background:#fff}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}.photo{position:relative;overflow:hidden;min-height:auto;padding:0;aspect-ratio:1;border:2px solid transparent;background:#dfe8dc}.photo.selected{border-color:#1f6f49}.photo img{width:100%;height:100%;display:block;object-fit:cover}.dot{position:absolute;top:8px;right:8px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:rgba(16,37,26,.68)}.lightbox{position:fixed;inset:0;z-index:20;padding:16px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;background:rgba(9,15,11,.94)}.lightbox img{width:100%;height:100%;min-height:0;object-fit:contain}.lightbox footer{display:flex;justify-content:space-between;gap:12px;color:#fff}@media(max-width:860px){.top,.actions{grid-template-columns:1fr;flex-direction:column;align-items:stretch}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}</style></head><body><main class="parent"><header class="top"><div><p class="eyebrow">竹林讲坛 · 家长照片</p><h1 id="title"></h1></div><div class="actions"><select id="classSelect" disabled></select><button id="selectBtn">选择照片</button><button id="downloadBtn" disabled>下载原图</button></div></header><section class="grid" id="grid"></section></main>${scriptOpen} type="application/json" id="payload">${data}${scriptClose}${scriptOpen}>const payload=JSON.parse(document.querySelector("#payload").textContent),photos=payload.photos||[];let selected=[],touchX=0,selectMode=false;function safeName(v){return String(v||"班级照片").replace(/[\\\\/:*?"<>|]/g,"").replace(/\\s+/g,"").slice(0,60)||"班级照片"}const crcTable=Array.from({length:256},(_,n)=>{let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0});function crc32(bytes){let c=0xffffffff;for(const b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return(c^0xffffffff)>>>0}function dataUrlBytes(url){const base64=url.split(",")[1]||"",raw=atob(base64),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return bytes}function u16(v){return[v&255,(v>>>8)&255]}function u32(v){return[v&255,(v>>>8)&255,(v>>>16)&255,(v>>>24)&255]}function zipBlob(items){const enc=new TextEncoder(),parts=[],central=[];let offset=0;items.forEach((item,index)=>{const name=enc.encode((index+1)+"-"+safeName(item.title||"photo")+".jpg"),bytes=dataUrlBytes(item.originalUrl||item.url),crc=crc32(bytes),local=new Uint8Array([...u32(0x04034b50),...u16(20),...u16(0),...u16(0),...u16(0),...u16(0),...u32(crc),...u32(bytes.length),...u32(bytes.length),...u16(name.length),...u16(0),...name]);parts.push(local,bytes);central.push(new Uint8Array([...u32(0x02014b50),...u16(20),...u16(20),...u16(0),...u16(0),...u16(0),...u16(0),...u32(crc),...u32(bytes.length),...u32(bytes.length),...u16(name.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(offset),...name]));offset+=local.length+bytes.length});const size=central.reduce((s,p)=>s+p.length,0),end=new Uint8Array([...u32(0x06054b50),...u16(0),...u16(0),...u16(items.length),...u16(items.length),...u32(size),...u32(offset),...u16(0)]);return new Blob([...parts,...central,end],{type:"application/zip"})}function downloadChosen(){const chosen=photos.filter(p=>selected.includes(p.id));if(!chosen.length)return;if(chosen.length===1){const a=document.createElement("a");a.href=chosen[0].originalUrl||chosen[0].url;a.download=chosen[0].title||"photo.jpg";a.click();return}const url=URL.createObjectURL(zipBlob(chosen)),a=document.createElement("a");a.href=url;a.download=safeName(payload.classInfo.name||"班级照片")+".zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}document.querySelector("#title").textContent=payload.classInfo.name||"班级照片";document.querySelector("#classSelect").append(new Option([payload.classInfo.grade,payload.classInfo.name].filter(Boolean).join(" ")));const grid=document.querySelector("#grid");photos.forEach((p,i)=>{const b=document.createElement("button");b.className="photo";b.dataset.photo=p.id;const img=document.createElement("img");img.src=p.url;img.alt=p.title||"";const dot=document.createElement("span");dot.className="dot";b.append(img,dot);let timer;b.onclick=()=>selectMode?toggle(p.id):lightbox(i);b.onpointerdown=()=>timer=setTimeout(()=>{selectMode=true;toggle(p.id)},450);b.onpointerup=b.onpointerleave=()=>clearTimeout(timer);grid.append(b)});document.querySelector("#selectBtn").onclick=()=>{selectMode=!selectMode;if(!selectMode)selected=[];sync()};document.querySelector("#downloadBtn").onclick=downloadChosen;function toggle(id){selected=selected.includes(id)?selected.filter(x=>x!==id):[...selected,id];sync()}function sync(){document.querySelector("#selectBtn").textContent=selectMode?"退出选择":"选择照片";document.querySelectorAll("[data-photo]").forEach(btn=>{const on=selected.includes(btn.dataset.photo);btn.classList.toggle("selected",on);btn.querySelector(".dot").textContent=on?"✓":""});document.querySelector("#downloadBtn").disabled=selected.length===0;document.querySelector("#downloadBtn").textContent="下载原图 "+(selected.length||"")}function lightbox(i){const p=photos[i],box=document.createElement("div");box.className="lightbox";box.innerHTML='<button>关闭</button><img src="'+p.url+'" alt=""><footer><span></span><button id="pick">选择下载</button></footer>';box.querySelector("span").textContent=p.title||"";box.querySelector("button").onclick=()=>box.remove();box.querySelector("#pick").onclick=()=>{selectMode=true;toggle(p.id)};box.ontouchstart=e=>touchX=e.touches[0].clientX;box.ontouchend=e=>{const d=e.changedTouches[0].clientX-touchX;if(Math.abs(d)>40){box.remove();lightbox(Math.min(photos.length-1,Math.max(0,i+(d>0?-1:1))))}};document.body.appendChild(box)}${scriptClose}</body></html>`;
+      }
+
+      async function downloadClassHtml(classId){
+        const cls=classes.find(c=>c.id===classId);if(!cls)return{fileName:"",count:0};
+        const photos=await getPhotos(classId),html=parentHtml(cls,photos),blob=new Blob([html],{type:"text/html;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+        a.href=url;a.download=`${safeName(cls.name)}.html`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        return{fileName:a.download,count:photos.length};
+      }
+
+      async function renderTeacher(){
+        const cls=classes.find(c=>c.id===currentClassId),photos=await getPhotos(currentClassId);
+        if(parentTimer){clearInterval(parentTimer);parentTimer=null;activeParentClassId="";parentLastSignature="";parentSelecting=false;selected=[]}
+        app.innerHTML=`<main class="shell"><aside class="side"><div><p class="eyebrow">教师后台</p><h1>竹林讲坛照片管理</h1></div><form class="form" id="classForm"><input name="name" required placeholder="班级名称"><input name="grade" placeholder="年级"><input name="teacher" placeholder="负责教师"><button>创建班级</button></form><div class="class-list">${classes.map(c=>`<button data-class="${c.id}" class="${c.id===currentClassId?"active":""}">${esc(c.name)}<br><small>${esc(c.grade||"未设置年级")}</small></button>`).join("")}</div></aside><section class="main"><header class="top"><div><p class="eyebrow">${esc(cls?.teacher||"当前班级")}</p><h2>${esc(cls?.name||"请先创建班级")}</h2></div><div class="actions"><button id="liveBtn" ${!cls?"disabled":""}>复制实时家长链接</button><button id="shareBtn" ${!cls?"disabled":""}>生成家长HTML</button></div></header><div id="share" class="share hidden"><span></span><button id="copyBtn">知道了</button></div><section class="capture"><div class="panel stack"><video id="video" autoplay playsinline muted></video><div class="actions"><button id="cameraBtn">打开摄像头</button><button id="shotBtn" ${!cls?"disabled":""}>取景保存</button></div></div><div class="panel stack"><label class="drop">批量选择活动照片<input id="fileInput" type="file" accept="image/*" multiple></label><input id="tagInput" placeholder="标签：讲座, 合影, 作品"></div></section><p class="status" id="status">拍错照片可在下方单张删除；实时家长链接会自动刷新照片。</p><section><h3>已归档照片（${photos.length}）</h3><div class="grid">${photos.map(p=>`<figure><img src="${p.url}" alt="${esc(p.title)}"><figcaption><span>${esc(p.title)}</span><small>${esc(p.tags||"未打标签")}</small><button data-delete="${p.id}">删除</button></figcaption></figure>`).join("")}</div></section></section></main>`;
+        document.querySelector("#classForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),item={id:uid(),name:f.get("name"),grade:f.get("grade"),teacher:f.get("teacher")};classes.unshift(item);currentClassId=item.id;saveClasses();await renderTeacher()};
+        document.querySelectorAll("[data-class]").forEach(b=>b.onclick=async()=>{currentClassId=b.dataset.class;selected=[];await renderTeacher()});
+        document.querySelector("#fileInput").onchange=e=>addFiles(e.target.files);
+        document.querySelector("#liveBtn").onclick=async()=>{const url=liveParentUrl(currentClassId),box=document.querySelector("#share"),span=box.querySelector("span");box.classList.remove("hidden");try{await navigator.clipboard.writeText(url);span.textContent="实时家长链接已复制。家长打开后，老师新拍/上传的照片会自动显示："+url}catch{span.textContent="请复制实时家长链接："+url}};
+        document.querySelector("#shareBtn").onclick=async()=>{const box=document.querySelector("#share"),span=box.querySelector("span");box.classList.remove("hidden");span.textContent="正在生成家长HTML...";const r=await downloadClassHtml(currentClassId);span.textContent=`已生成 ${r.fileName}，共包含 ${r.count} 张照片。家长双击该文件即可查看。`};
+        document.querySelector("#copyBtn").onclick=()=>document.querySelector("#share").classList.add("hidden");
+        document.querySelectorAll("[data-delete]").forEach(b=>b.onclick=async()=>{if(!confirm("删除这张照片？"))return;await deletePhoto(b.dataset.delete);localStorage.setItem("bamboo.photo.changed",currentClassId+":"+Date.now());await renderTeacher()});
+        document.querySelector("#cameraBtn").onclick=toggleCamera;document.querySelector("#shotBtn").onclick=capture;if(stream)document.querySelector("#video").srcObject=stream;
+      }
+
+      async function addFiles(files){
+        if(!currentClassId||!files?.length)return;document.querySelector("#status").textContent="正在保存照片...";
+        const tags=document.querySelector("#tagInput")?.value||"";
+        for(const file of files){const dataUrl=await fileToDataUrl(file);await putPhoto({id:uid(),classId:currentClassId,title:file.name,tags,url:dataUrl,originalUrl:dataUrl,createdAt:Date.now()})}
+        localStorage.setItem("bamboo.photo.changed",currentClassId+":"+Date.now());
+        await renderTeacher();
+      }
+
+      async function toggleCamera(){
+        if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;await renderTeacher();return}
+        stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"},audio:false});
+        document.querySelector("#video").srcObject=stream;
+      }
+
+      async function capture(){
+        if(!currentClassId||!stream)return;const video=document.querySelector("#video"),canvas=document.createElement("canvas");canvas.width=1200;canvas.height=900;
+        const ctx=canvas.getContext("2d"),vw=video.videoWidth||1280,vh=video.videoHeight||720,ratio=4/3;let sx=0,sy=0,sw=vw,sh=vh;
+        if(vw/vh>ratio){sw=Math.round(vh*ratio);sx=Math.round((vw-sw)/2)}else{sh=Math.round(vw/ratio);sy=Math.round((vh-sh)/2)}
+        ctx.translate(canvas.width,0);ctx.scale(-1,1);ctx.drawImage(video,sx,sy,sw,sh,0,0,canvas.width,canvas.height);
+        const dataUrl=canvas.toDataURL("image/jpeg",.78);
+        await putPhoto({id:uid(),classId:currentClassId,title:"camera-"+Date.now()+".jpg",tags:document.querySelector("#tagInput")?.value||"拍照",url:dataUrl,originalUrl:dataUrl,createdAt:Date.now()});
+        localStorage.setItem("bamboo.photo.changed",currentClassId+":"+Date.now());
+        await renderTeacher();
+      }
+
+      async function renderParent(classId){
+        if(activeParentClassId!==classId){selected=[];parentSelecting=false;parentLastSignature=""}
+        activeParentClassId=classId;if(!parentTimer)parentTimer=setInterval(()=>{if(activeParentClassId)renderParent(activeParentClassId)},1500);
+        const cls=classes.find(c=>c.id===classId),photos=await getPhotos(classId);
+        const signature=photos.map(p=>p.id+":"+p.createdAt).join("|");
+        if(parentLastSignature===signature&&app.querySelector(".parent"))return;
+        parentLastSignature=signature;
+        const validIds=new Set(photos.map(p=>p.id));
+        selected=selected.filter(id=>validIds.has(id));
+        app.innerHTML=`<main class="parent"><header class="parent-top"><div><p class="eyebrow">家长访问端 · 可选择下载</p><h1>${esc(cls?.name||"分享链接无效")}</h1></div><div class="parent-actions"><select disabled><option>${esc(cls?[cls.grade,cls.name].filter(Boolean).join(" "):"未授权班级")}</option></select><button id="selectBtn">选择照片</button><button id="downloadBtn" disabled>下载原图</button></div></header><section class="grid">${photos.map((p,i)=>`<button class="photo-btn" data-photo="${p.id}" data-index="${i}"><img src="${p.url}" alt="${esc(p.title)}"><span class="dot"></span></button>`).join("")}</section></main>`;
+        document.querySelector("#selectBtn").onclick=()=>{parentSelecting=!parentSelecting;if(!parentSelecting)selected=[];syncParentSelect()};
+        document.querySelectorAll("[data-photo]").forEach(b=>{let timer;b.onclick=()=>parentSelecting?toggleSelect(b.dataset.photo):lightbox(Number(b.dataset.index),photos);b.onpointerdown=()=>timer=setTimeout(()=>{parentSelecting=true;toggleSelect(b.dataset.photo)},450);b.onpointerup=b.onpointerleave=()=>clearTimeout(timer)});
+        document.querySelector("#downloadBtn").onclick=()=>downloadSelectedPhotos(photos,selected,cls?.name);
+        syncParentSelect();
+      }
+      function syncParentSelect(){document.querySelectorAll("[data-photo]").forEach(b=>{const on=selected.includes(b.dataset.photo);b.classList.toggle("selected",on);b.querySelector(".dot").textContent=on?"✓":""});document.querySelector("#downloadBtn").disabled=selected.length===0;document.querySelector("#downloadBtn").textContent="下载原图 "+(selected.length||"");document.querySelector("#selectBtn").textContent=parentSelecting?"退出选择":"选择照片"}
+      function toggleSelect(id){selected=selected.includes(id)?selected.filter(x=>x!==id):[...selected,id];syncParentSelect()}
+      function lightbox(i,photos){const p=photos[i],box=document.createElement("div");box.className="lightbox";box.innerHTML=`<button>关闭</button><img src="${p.url}" alt="${esc(p.title)}"><footer><span>${esc(p.title)}</span><button id="pick">选择下载</button></footer>`;box.querySelector("button").onclick=()=>box.remove();box.querySelector("#pick").onclick=()=>{parentSelecting=true;toggleSelect(p.id)};box.ontouchstart=e=>touchX=e.touches[0].clientX;box.ontouchend=e=>{const d=e.changedTouches[0].clientX-touchX;if(Math.abs(d)>40){box.remove();lightbox(Math.min(photos.length-1,Math.max(0,i+(d>0?-1:1))),photos)}};document.body.appendChild(box)}
+      async function route(){const hash=location.hash.replace(/^#/,"");if(hash.startsWith("parent/"))await renderParent(decodeURIComponent(hash.slice(7)));else await renderTeacher()}
+      window.addEventListener("hashchange",route);route().catch(e=>{app.innerHTML=`<main class="parent"><p class="status">页面打开失败：${esc(e.message||e)}</p></main>`});
+    </script>
+  </body>
+</html>
